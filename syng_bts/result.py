@@ -20,6 +20,8 @@ import seaborn as sns
 import torch
 import torch.nn as nn
 
+from .preprocessing import FeaturePreprocessor
+
 
 def _json_serializable(obj: Any) -> Any:
     """Convert non-JSON-serializable objects to JSON-safe equivalents."""
@@ -36,6 +38,20 @@ def _json_serializable(obj: Any) -> Any:
     if isinstance(obj, set):
         return sorted(obj)
     return str(obj)
+
+
+def _add_clip_summaries(
+    left: pd.DataFrame | None, right: pd.DataFrame | None
+) -> pd.DataFrame | None:
+    """Add per-feature clip counts of two summaries (``None`` = no counts)."""
+    if left is None:
+        return right
+    if right is None:
+        return left
+    out = left.copy()
+    for col in ("n_clipped_low", "n_clipped_high", "n_nonfinite"):
+        out[col] = left[col].to_numpy() + right[col].to_numpy()
+    return out
 
 
 @dataclass
@@ -69,6 +85,17 @@ class SyngResult:
         Group labels for the reconstructed data (AE/VAE/CVAE only),
         derived from the label column and mapped back to original
         group values.
+    generated_data_transformed : pd.DataFrame or None
+        Generated samples in model space, after clamping non-negative
+        features (runs with ``preprocessing`` only).  ``generated_data``
+        is the same samples mapped back to the raw scale.
+    original_data_transformed : pd.DataFrame or None
+        ``original_data`` in model space (runs with ``preprocessing`` only).
+    clip_summary : pd.DataFrame or None
+        Per-feature counts of values clipped before the inverse transform
+        of ``generated_data`` (runs with ``preprocessing`` only).
+    preprocessor : FeaturePreprocessor or None
+        The fitted preprocessor (runs with ``preprocessing`` only).
 
     Examples
     --------
@@ -87,6 +114,10 @@ class SyngResult:
     original_groups: pd.Series | None = None
     generated_groups: pd.Series | None = None
     reconstructed_groups: pd.Series | None = None
+    generated_data_transformed: pd.DataFrame | None = None
+    original_data_transformed: pd.DataFrame | None = None
+    clip_summary: pd.DataFrame | None = None
+    preprocessor: FeaturePreprocessor | None = field(default=None, repr=False)
 
     # Non-serialized lazy model cache (excluded from dataclass init)
     _cached_model: nn.Module | None = field(
@@ -238,9 +269,20 @@ class SyngResult:
                 "This is an internal error; please report it."
             )
 
-        # Inverse log transform if the original run used apply_log
-        apply_log = self.metadata.get("apply_log", False)
-        if apply_log:
+        gen_transformed: pd.DataFrame | None = None
+        clip_summary: pd.DataFrame | None = None
+        if self.preprocessor is not None:
+            # Same post-processing as a preprocessing run of generate()
+            gen_transformed = self.preprocessor.clamp_nonnegative(gen_df.astype(float))
+            gen_df, clip_summary = self.preprocessor.inverse_transform(gen_transformed)
+        elif self.metadata.get("preprocessing") is not None:
+            raise ValueError(
+                "This result was trained with 'preprocessing' but has no fitted "
+                "preprocessor, so new samples cannot be mapped back to the raw "
+                "scale."
+            )
+        elif self.metadata.get("apply_log", False):
+            # Inverse log transform if the original run used apply_log
             from .helper_utils import inverse_log2
 
             gen_df = inverse_log2(gen_df)
@@ -296,16 +338,32 @@ class SyngResult:
                     if self.reconstructed_groups is not None
                     else None
                 ),
+                generated_data_transformed=gen_transformed,
+                original_data_transformed=(
+                    self.original_data_transformed.copy()
+                    if self.original_data_transformed is not None
+                    else None
+                ),
+                clip_summary=clip_summary,
+                preprocessor=self.preprocessor,
             )
         elif mode == "overwrite":
             self.generated_data = gen_df
             self.metadata["generated_labels"] = gen_labels
             self.generated_groups = new_gen_groups
+            self.generated_data_transformed = gen_transformed
+            self.clip_summary = clip_summary
             return self
         else:  # append
             self.generated_data = pd.concat(
                 [self.generated_data, gen_df], ignore_index=True
             )
+            if gen_transformed is not None:
+                self.generated_data_transformed = pd.concat(
+                    [self.generated_data_transformed, gen_transformed],
+                    ignore_index=True,
+                )
+                self.clip_summary = _add_clip_summaries(self.clip_summary, clip_summary)
 
             if gen_labels is None:
                 self.metadata["generated_labels"] = None
@@ -794,6 +852,12 @@ class PilotResult:
         The full original input data (before subsetting).
     metadata : dict
         Shared metadata across all runs (model, data dimensions, etc.).
+    original_data_transformed : pd.DataFrame or None
+        The full original data in model space (runs with
+        ``preprocessing`` only).  All draws share this model space.
+    preprocessor : FeaturePreprocessor or None
+        The preprocessor fitted on the full data (runs with
+        ``preprocessing`` only).
 
     Examples
     --------
@@ -805,6 +869,8 @@ class PilotResult:
     runs: dict[tuple[int, int], SyngResult] = field(default_factory=dict)
     original_data: pd.DataFrame | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    original_data_transformed: pd.DataFrame | None = None
+    preprocessor: FeaturePreprocessor | None = field(default=None, repr=False)
 
     # ------------------------------------------------------------------
     # Convenience methods

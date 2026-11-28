@@ -36,6 +36,7 @@ from .helper_utils import (
     set_all_seeds,
 )
 from .inference import run_generation, run_reconstruction
+from .preprocessing import FeaturePreprocessor, PreprocessConfig, resolve_preprocessing
 from .result import PilotResult, SyngResult
 
 # =========================================================================
@@ -83,7 +84,16 @@ class PreparedData:
     is consistent.  ``None`` when no groups are present."""
 
     apply_log: bool
-    """Whether ``log2(x + 1)`` was applied to *oridata*."""
+    """Whether the legacy ``log2(x + 1)`` path was applied to *oridata*
+    (and ``inverse_log2`` must be applied to generated data).  Always
+    ``False`` when a :class:`FeaturePreprocessor` is used, even if its
+    config includes ``log2``."""
+
+    preprocessor: FeaturePreprocessor | None = None
+    """Fitted preprocessor when a ``preprocessing`` config was given."""
+
+    transformed_df: pd.DataFrame | None = None
+    """*df* mapped to model space by :attr:`preprocessor`."""
 
 
 @dataclass
@@ -125,13 +135,15 @@ def _prepare_data(
     data: pd.DataFrame | str | Path,
     name: str | None,
     groups: pd.Series | np.ndarray | None,
-    apply_log: bool,
+    apply_log: bool | None,
+    preprocessing: PreprocessConfig | dict | None = None,
 ) -> PreparedData:
     """Shared data-preparation pipeline for public API functions.
 
     Resolves the input data, validates it, derives the dataset name,
-    converts to a float32 tensor (with optional log2 transform),
-    resolves groups, and creates labels.
+    converts to a float32 tensor (with optional log2 transform or a
+    fitted :class:`FeaturePreprocessor`), resolves groups, and creates
+    labels.
 
     Parameters
     ----------
@@ -142,8 +154,12 @@ def _prepare_data(
         Short name override.  Derived automatically when ``None``.
     groups : pd.Series, np.ndarray, or None
         Optional binary group labels.
-    apply_log : bool
-        Apply ``log2(x + 1)`` preprocessing.
+    apply_log : bool or None
+        Apply ``log2(x + 1)`` preprocessing; see
+        :func:`~syng_bts.preprocessing.resolve_preprocessing` for how it
+        combines with *preprocessing*.
+    preprocessing : PreprocessConfig, dict, or None
+        Optional per-feature transforms, fitted on the full *data*.
 
     Returns
     -------
@@ -151,6 +167,8 @@ def _prepare_data(
     """
     df, bundled_groups = resolve_data(data)
     _validate_feature_data(df)
+    config, log2_requested = resolve_preprocessing(preprocessing, apply_log)
+    apply_log = log2_requested
 
     # Light sanity checks when user requests automatic log2 preprocessing.
     # - If negatives are present, that's invalid for log2 and we raise.
@@ -174,10 +192,20 @@ def _prepare_data(
     dataname = _derive_dataname(data, name)
 
     colnames = list(df.columns)
-    oridata = torch.from_numpy(df.to_numpy().copy()).to(torch.float32)
-
-    if apply_log:
-        oridata = preprocessinglog2(oridata)
+    preprocessor: FeaturePreprocessor | None = None
+    transformed_df: pd.DataFrame | None = None
+    if config is None:
+        oridata = torch.from_numpy(df.to_numpy().copy()).to(torch.float32)
+        if apply_log:
+            oridata = preprocessinglog2(oridata)
+    else:
+        # Fitted once on the full data; pilot draws reuse these parameters.
+        preprocessor = FeaturePreprocessor(config).fit(df)
+        transformed_df = preprocessor.transform(df)
+        oridata = torch.from_numpy(transformed_df.to_numpy(dtype=float).copy()).to(
+            torch.float32
+        )
+        apply_log = False  # log2, if any, is inverted by the preprocessor
 
     n_samples = oridata.shape[0]
 
@@ -216,6 +244,8 @@ def _prepare_data(
         effective_groups=effective_groups,
         group_mapping=group_mapping,
         apply_log=apply_log,
+        preprocessor=preprocessor,
+        transformed_df=transformed_df,
     )
 
 
@@ -762,6 +792,8 @@ def _assemble_result(
     original_groups: pd.Series | None = None,
     group_mapping: dict[int, object] | None = None,
     extra_metadata: dict | None = None,
+    preprocessor: FeaturePreprocessor | None = None,
+    original_data_transformed: pd.DataFrame | None = None,
 ) -> SyngResult:
     """Assemble a :class:`SyngResult` from training/inference outputs.
 
@@ -813,6 +845,13 @@ def _assemble_result(
     extra_metadata : dict or None
         Additional metadata entries (e.g. ``pilot_size``, ``draw``,
         ``pilot_indices``).
+    preprocessor : FeaturePreprocessor or None
+        When given, generated and reconstructed data are model-space
+        values: non-negative features are clamped, the clamped generated
+        data are kept as ``generated_data_transformed``, and both are
+        mapped back to the raw scale with clipping.
+    original_data_transformed : pd.DataFrame or None
+        *original_data* in model space (preprocessing runs only).
 
     Returns
     -------
@@ -842,8 +881,18 @@ def _assemble_result(
 
         recon_df = pd.DataFrame(recon_np, columns=list(colnames))
 
-    # Inverse log transform to count scale
-    if apply_log:
+    gen_transformed: pd.DataFrame | None = None
+    clip_summary: pd.DataFrame | None = None
+    if preprocessor is not None:
+        # Model space -> raw scale, clamping non-negative features first.
+        gen_transformed = preprocessor.clamp_nonnegative(gen_df.astype(float))
+        gen_df, clip_summary = preprocessor.inverse_transform(gen_transformed)
+        if recon_df is not None:
+            recon_df, _ = preprocessor.inverse_transform(
+                preprocessor.clamp_nonnegative(recon_df.astype(float))
+            )
+    elif apply_log:
+        # Inverse log transform to count scale
         gen_df = inverse_log2(gen_df)
         if recon_df is not None:
             recon_df = inverse_log2(recon_df)
@@ -895,6 +944,8 @@ def _assemble_result(
             k: v for k, v in trained.arch_params.items() if not k.startswith("_")
         },
     }
+    if preprocessor is not None:
+        metadata["preprocessing"] = preprocessor.config.to_dict()
 
     if extra_metadata is not None:
         overlapping = set(extra_metadata).intersection(metadata)
@@ -915,6 +966,10 @@ def _assemble_result(
         original_groups=original_groups,
         generated_groups=generated_groups,
         reconstructed_groups=reconstructed_groups,
+        generated_data_transformed=gen_transformed,
+        original_data_transformed=original_data_transformed,
+        clip_summary=clip_summary,
+        preprocessor=preprocessor,
     )
 
 
@@ -1068,7 +1123,8 @@ def generate(
     groups: pd.Series | np.ndarray | None = None,
     new_size: int | list[int] = 500,
     model: str = "VAE1-10",
-    apply_log: bool = True,
+    apply_log: bool | None = None,
+    preprocessing: PreprocessConfig | dict | None = None,
     batch_frac: float = 0.1,
     learning_rate: float = 0.0005,
     epoch: int | None = None,
@@ -1119,8 +1175,31 @@ def generate(
     model : str
         Model specification, e.g. ``"VAE1-10"`` (parsed into model type
         and kl_weight).
-    apply_log : bool
-        Apply ``log2(x + 1)`` preprocessing.
+    apply_log : bool or None
+        Apply ``log2(x + 1)`` preprocessing.  ``None`` (default) means
+        ``True`` unless *preprocessing* is given, in which case log2 is
+        controlled by its ``"log2"`` key.  An explicit value that
+        contradicts ``preprocessing["log2"]`` raises ``ValueError``.
+    preprocessing : dict, PreprocessConfig, or None
+        Optional per-feature transforms applied before training and
+        inverted after generation (see :mod:`syng_bts.preprocessing`)::
+
+            {
+                "log2": False,
+                "yeo_johnson": "all",       # False, "all" or "selected"
+                "skewness_threshold": 1.0,  # used by "selected"
+                "zscore": True,
+                "nonnegative": [...],       # columns clamped at raw 0
+                "inverse": {"clip_mode": "bounds", "bound_factor": 2.0},
+            }
+
+        Parameters are fitted on the full *data*.  When given, the result
+        also carries ``generated_data_transformed`` (model space),
+        ``original_data_transformed``, ``clip_summary`` and the fitted
+        ``preprocessor``; ``generated_data`` is on the raw scale.  Models
+        whose output layer is ReLU cannot produce the negative values of
+        z-scored data; use ``model="CVAE..."`` with
+        ``CVAE_output_activation="linear"``.
     batch_frac : float
         Batch size as a fraction of sample count.
     learning_rate : float
@@ -1191,7 +1270,13 @@ def generate(
     verbose_level = _resolve_verbose(verbose)
 
     # --- 1. Prepare data (resolve, validate, convert, label) -------------
-    prep = _prepare_data(data=data, name=name, groups=groups, apply_log=apply_log)
+    prep = _prepare_data(
+        data=data,
+        name=name,
+        groups=groups,
+        apply_log=apply_log,
+        preprocessing=preprocessing,
+    )
 
     # --- 2. Parse model spec ---------------------------------------------
     modelname, recon_weight, kl_weight = _parse_model_spec(model)
@@ -1260,6 +1345,10 @@ def generate(
         original_data=prep.df.copy(),
         original_groups=original_groups,
         group_mapping=prep.group_mapping,
+        preprocessor=prep.preprocessor,
+        original_data_transformed=(
+            None if prep.transformed_df is None else prep.transformed_df.copy()
+        ),
     )
 
     if output_dir is not None:
@@ -1276,7 +1365,8 @@ def pilot_study(
     groups: pd.Series | np.ndarray | None = None,
     n_draws: int = 5,
     model: str = "VAE1-10",
-    apply_log: bool = True,
+    apply_log: bool | None = None,
+    preprocessing: PreprocessConfig | dict | None = None,
     batch_frac: float = 0.1,
     learning_rate: float = 0.0005,
     epoch: int | None = None,
@@ -1315,8 +1405,12 @@ def pilot_study(
         Must be a positive integer.
     model : str
         Model specification (e.g. ``"VAE1-10"``).
-    apply_log : bool
-        Apply ``log2(x + 1)`` preprocessing.
+    apply_log : bool or None
+        Apply ``log2(x + 1)`` preprocessing — see :func:`generate`.
+    preprocessing : dict, PreprocessConfig, or None
+        Optional per-feature transforms — see :func:`generate`.  Fitted
+        once on the full *data* before any pilot draw, so all draws share
+        the same model space.
     batch_frac : float
         Batch size as a fraction of sample count.
     learning_rate : float
@@ -1356,7 +1450,13 @@ def pilot_study(
     verbose_level = _resolve_verbose(verbose)
 
     # --- 1. Prepare data (resolve, validate, convert, label) -------------
-    prep = _prepare_data(data=data, name=name, groups=groups, apply_log=apply_log)
+    prep = _prepare_data(
+        data=data,
+        name=name,
+        groups=groups,
+        apply_log=apply_log,
+        preprocessing=preprocessing,
+    )
 
     # --- 2. Parse model spec ---------------------------------------------
     modelname, recon_weight, kl_weight = _parse_model_spec(model)
@@ -1452,6 +1552,12 @@ def pilot_study(
                 original_data=pilot_original,
                 original_groups=pilot_groups,
                 group_mapping=prep.group_mapping,
+                preprocessor=prep.preprocessor,
+                original_data_transformed=(
+                    None
+                    if prep.transformed_df is None
+                    else prep.transformed_df.iloc[pilot_indices.numpy()].copy()
+                ),
                 extra_metadata={
                     "pilot_size": n_pilot,
                     "draw": rand_pilot,
@@ -1485,7 +1591,13 @@ def pilot_study(
             "num_epochs": resolved_num_epochs,
             "seed": random_seed,
         },
+        original_data_transformed=(
+            None if prep.transformed_df is None else prep.transformed_df.copy()
+        ),
+        preprocessor=prep.preprocessor,
     )
+    if prep.preprocessor is not None:
+        pilot_result.metadata["preprocessing"] = prep.preprocessor.config.to_dict()
 
     if output_dir is not None:
         pilot_result.save(output_dir)
@@ -1503,7 +1615,8 @@ def transfer(
     target_groups: pd.Series | np.ndarray | None = None,
     new_size: int | list[int] = 500,
     model: str = "VAE1-10",
-    apply_log: bool = True,
+    apply_log: bool | None = None,
+    preprocessing: PreprocessConfig | dict | None = None,
     batch_frac: float = 0.1,
     learning_rate: float = 0.0005,
     epoch: int | None = None,
@@ -1553,8 +1666,12 @@ def transfer(
                 ``group_1`` is the other group.
     model : str
         Model specification.
-    apply_log : bool
-        Apply log2 preprocessing.
+    apply_log : bool or None
+        Apply log2 preprocessing — see :func:`generate`.
+    preprocessing : dict, PreprocessConfig, or None
+        Optional per-feature transforms — see :func:`generate`.  Fitted
+        separately on the source and the target data, so the listed
+        ``nonnegative`` columns must exist in both.
     batch_frac : float
         Batch fraction.
     learning_rate : float
@@ -1597,12 +1714,14 @@ def transfer(
         name=source_name,
         groups=source_groups,
         apply_log=apply_log,
+        preprocessing=preprocessing,
     )
     target_prep = _prepare_data(
         data=target_data,
         name=target_name,
         groups=target_groups,
         apply_log=apply_log,
+        preprocessing=preprocessing,
     )
 
     # --- 2. Parse model spec ---------------------------------------------
@@ -1691,6 +1810,12 @@ def transfer(
         original_data=target_prep.df.copy(),
         original_groups=target_original_groups,
         group_mapping=target_prep.group_mapping,
+        preprocessor=target_prep.preprocessor,
+        original_data_transformed=(
+            None
+            if target_prep.transformed_df is None
+            else target_prep.transformed_df.copy()
+        ),
     )
 
     if output_dir is not None:

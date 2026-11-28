@@ -1836,3 +1836,180 @@ class TestCVAEOutputActivation:
         assert isinstance(model.decoder[-1], torch.nn.Linear)
         more = loaded.generate_new_samples(200)
         assert (more.generated_data.to_numpy() < 0).any()
+
+
+# =========================================================================
+# preprocessing= integration
+# =========================================================================
+class TestPreprocessingIntegration:
+    """generate / pilot_study / transfer with a preprocessing config."""
+
+    @staticmethod
+    def _mixed(sample_data):
+        """First 25 columns non-negative counts, last 25 signed."""
+        df = sample_data.copy()
+        signed = df.columns[25:]
+        df[signed] = df[signed] - 5.0
+        return df, list(df.columns[:25])
+
+    @staticmethod
+    def _cfg(nonneg):
+        return {
+            "yeo_johnson": "all",
+            "zscore": True,
+            "nonnegative": nonneg,
+            "inverse": {"clip_mode": "bounds", "bound_factor": 2.0},
+        }
+
+    def _generate(self, data, nonneg, **kwargs):
+        groups = pd.Series([0] * 10 + [1] * 10, index=data.index)
+        params = {
+            "data": data,
+            "groups": groups,
+            "model": "CVAE1-1",
+            "new_size": [30, 30],
+            "preprocessing": self._cfg(nonneg),
+            "CVAE_output_activation": "linear",
+            "epoch": FAST_EPOCHS,
+            "batch_frac": BATCH_FRAC,
+            "learning_rate": LR,
+        }
+        params.update(kwargs)
+        return generate(**params)
+
+    def test_generate_outputs_both_spaces(self, sample_data):
+        data, nonneg = self._mixed(sample_data)
+        result = self._generate(data, nonneg)
+
+        prep = result.preprocessor
+        assert prep is not None
+        assert result.generated_data.shape == (60, data.shape[1])
+        assert result.generated_data_transformed.shape == (60, data.shape[1])
+        assert list(result.generated_data_transformed.columns) == list(data.columns)
+
+        # Raw output is the clipped inverse of the model-space output.
+        raw, summary = prep.inverse_transform(result.generated_data_transformed)
+        pd.testing.assert_frame_equal(raw, result.generated_data)
+        pd.testing.assert_frame_equal(summary, result.clip_summary)
+
+        # Non-negative features: clamped in model space, >= 0 on the raw scale.
+        lower = prep.params.set_index("feature")["model_space_min"]
+        for col in nonneg:
+            assert (result.generated_data_transformed[col] >= lower[col]).all()
+        assert (result.generated_data[nonneg] >= 0).all().all()
+
+        pd.testing.assert_frame_equal(
+            result.original_data_transformed, prep.transform(data)
+        )
+        assert result.metadata["preprocessing"] == prep.config.to_dict()
+        assert result.metadata["apply_log"] is False
+        assert result.generated_groups.value_counts().to_dict() == {0: 30, 1: 30}
+
+    def test_model_space_has_negative_values(self, sample_data):
+        data, nonneg = self._mixed(sample_data)
+        result = self._generate(data, nonneg)
+        assert (result.generated_data_transformed.to_numpy() < 0).any()
+
+    def test_apply_log_default_is_off_with_preprocessing(self, sample_data):
+        data, nonneg = self._mixed(sample_data)  # contains negatives
+        result = self._generate(data, nonneg)  # would raise if log2 were on
+        assert result.preprocessor.config.log2 is False
+
+    def test_apply_log_contradiction_raises(self, sample_data):
+        data, nonneg = self._mixed(sample_data)
+        cfg = {**self._cfg(nonneg), "log2": False}
+        with pytest.raises(ValueError, match="contradicts"):
+            self._generate(data, nonneg, preprocessing=cfg, apply_log=True)
+
+    def test_log2_in_config_on_counts(self, sample_data):
+        result = generate(
+            data=sample_data,
+            model="VAE1-10",
+            new_size=20,
+            preprocessing={"log2": True, "nonnegative": list(sample_data.columns)},
+            epoch=FAST_EPOCHS,
+            batch_frac=BATCH_FRAC,
+            learning_rate=LR,
+        )
+        assert result.metadata["preprocessing"]["log2"] is True
+        assert result.metadata["apply_log"] is False  # inverted by the preprocessor
+        assert (result.generated_data.to_numpy() >= 0).all()
+
+    def test_legacy_path_has_no_transformed_outputs(self, sample_data):
+        result = generate(
+            data=sample_data,
+            model="VAE1-10",
+            new_size=10,
+            epoch=FAST_EPOCHS,
+            batch_frac=BATCH_FRAC,
+            learning_rate=LR,
+        )
+        assert result.preprocessor is None
+        assert result.generated_data_transformed is None
+        assert result.original_data_transformed is None
+        assert result.clip_summary is None
+        assert "preprocessing" not in result.metadata
+        assert result.metadata["apply_log"] is True
+
+    def test_generate_new_samples_in_memory(self, sample_data):
+        data, nonneg = self._mixed(sample_data)
+        result = self._generate(data, nonneg)
+        new = result.generate_new_samples(25)
+        assert new.generated_data_transformed.shape == (25, data.shape[1])
+        assert (new.generated_data[nonneg] >= 0).all().all()
+        raw, _ = result.preprocessor.inverse_transform(new.generated_data_transformed)
+        pd.testing.assert_frame_equal(raw, new.generated_data)
+
+        before = result.clip_summary.copy()
+        result.generate_new_samples(10, mode="append")
+        assert result.generated_data.shape[0] == 70
+        assert result.generated_data_transformed.shape[0] == 70
+        assert (result.clip_summary["n_clipped_high"] >= before["n_clipped_high"]).all()
+
+    def test_pilot_study_fits_once(self, sample_data):
+        data, nonneg = self._mixed(sample_data)
+        groups = pd.Series([0] * 10 + [1] * 10, index=data.index)
+        pilot = pilot_study(
+            data=data,
+            groups=groups,
+            pilot_size=[4],
+            n_draws=2,
+            model="CVAE1-1",
+            preprocessing=self._cfg(nonneg),
+            CVAE_output_activation="linear",
+            epoch=FAST_EPOCHS,
+            batch_frac=BATCH_FRAC,
+            learning_rate=LR,
+        )
+        prep = pilot.preprocessor
+        assert prep is not None
+        pd.testing.assert_frame_equal(
+            pilot.original_data_transformed, prep.transform(data)
+        )
+        assert pilot.metadata["preprocessing"] == prep.config.to_dict()
+        for (_size, _draw), run in pilot.runs.items():
+            assert run.preprocessor is prep
+            idx = run.metadata["pilot_indices"]
+            pd.testing.assert_frame_equal(
+                run.original_data_transformed,
+                pilot.original_data_transformed.iloc[idx],
+            )
+            assert (run.generated_data[nonneg] >= 0).all().all()
+
+    def test_transfer_with_preprocessing(self, sample_data):
+        data, nonneg = self._mixed(sample_data)
+        result = transfer(
+            source_data=data,
+            target_data=data.iloc[:, :],
+            model="CVAE1-1",
+            source_groups=pd.Series([0] * 10 + [1] * 10),
+            target_groups=pd.Series([0] * 10 + [1] * 10),
+            new_size=[10, 10],
+            preprocessing=self._cfg(nonneg),
+            CVAE_output_activation="linear",
+            epoch=FAST_EPOCHS,
+            batch_frac=BATCH_FRAC,
+            learning_rate=LR,
+        )
+        assert result.generated_data_transformed.shape == (20, data.shape[1])
+        assert (result.generated_data[nonneg] >= 0).all().all()

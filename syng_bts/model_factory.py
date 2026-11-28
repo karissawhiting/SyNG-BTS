@@ -75,7 +75,14 @@ def _rebuild_ae(
     elif modelname == "CVAE":
         num_classes = arch_params["num_classes"]
         wide_network = arch_params.get("wide_network", False)
-        model = CVAE(num_features, num_classes, wide_network=wide_network)
+        # Results saved before output_activation existed used a ReLU output.
+        output_activation = arch_params.get("output_activation", "relu")
+        model = CVAE(
+            num_features,
+            num_classes,
+            wide_network=wide_network,
+            output_activation=output_activation,
+        )
     else:
         raise ValueError(f"Unknown AE-family model: {modelname!r}")
 

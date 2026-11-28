@@ -1688,3 +1688,151 @@ class TestCVAEWideNetwork:
         )
         assert isinstance(result, SyngResult)
         assert "wide_network" not in result.metadata["arch_params"]
+
+
+# =========================================================================
+# CVAE_output_activation
+# =========================================================================
+class TestCVAEOutputActivation:
+    """The CVAE decoder can end in ReLU (default) or a linear layer."""
+
+    @staticmethod
+    def _signed_data(sample_data):
+        # Centre the counts so roughly half of the values are negative.
+        return sample_data - sample_data.to_numpy().mean()
+
+    def test_cvae_module_last_layer(self):
+        from syng_bts.helper_models import CVAE
+
+        relu = CVAE(5, 2)
+        linear = CVAE(5, 2, output_activation="linear")
+        assert isinstance(relu.decoder[-1], torch.nn.ReLU)
+        assert isinstance(linear.decoder[-1], torch.nn.Linear)
+        # Same parameters, so state dicts are interchangeable.
+        assert relu.state_dict().keys() == linear.state_dict().keys()
+
+    def test_cvae_module_rejects_unknown_activation(self):
+        from syng_bts.helper_models import CVAE
+
+        with pytest.raises(ValueError, match="output_activation"):
+            CVAE(5, 2, output_activation="tanh")
+
+    def test_linear_output_generates_negative_values(self, sample_data):
+        groups = pd.Series([0] * 10 + [1] * 10)
+        result = generate(
+            data=self._signed_data(sample_data),
+            groups=groups,
+            model="CVAE1-1",
+            new_size=40,
+            apply_log=False,
+            epoch=FAST_EPOCHS,
+            batch_frac=BATCH_FRAC,
+            learning_rate=LR,
+            CVAE_output_activation="linear",
+        )
+        assert result.metadata["arch_params"]["output_activation"] == "linear"
+        assert (result.generated_data.to_numpy() < 0).any()
+
+    def test_default_is_relu(self, sample_data):
+        groups = pd.Series([0] * 10 + [1] * 10)
+        result = generate(
+            data=sample_data,
+            groups=groups,
+            model="CVAE1-10",
+            new_size=10,
+            epoch=FAST_EPOCHS,
+            batch_frac=BATCH_FRAC,
+            learning_rate=LR,
+        )
+        assert result.metadata["arch_params"]["output_activation"] == "relu"
+
+    def test_relu_with_negative_data_warns(self, sample_data):
+        groups = pd.Series([0] * 10 + [1] * 10)
+        with pytest.warns(UserWarning, match="output layer is ReLU"):
+            generate(
+                data=self._signed_data(sample_data),
+                groups=groups,
+                model="CVAE1-1",
+                new_size=10,
+                apply_log=False,
+                epoch=FAST_EPOCHS,
+                batch_frac=BATCH_FRAC,
+                learning_rate=LR,
+            )
+
+    def test_linear_with_negative_data_does_not_warn(self, sample_data):
+        groups = pd.Series([0] * 10 + [1] * 10)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*output layer is ReLU.*")
+            generate(
+                data=self._signed_data(sample_data),
+                groups=groups,
+                model="CVAE1-1",
+                new_size=10,
+                apply_log=False,
+                epoch=FAST_EPOCHS,
+                batch_frac=BATCH_FRAC,
+                learning_rate=LR,
+                CVAE_output_activation="linear",
+            )
+
+    @pytest.mark.parametrize("model", ["VAE1-10", "AE", "GAN"])
+    def test_non_cvae_linear_raises(self, sample_data, model):
+        with pytest.raises(ValueError, match="only implemented for CVAE"):
+            generate(
+                data=sample_data,
+                model=model,
+                new_size=10,
+                epoch=FAST_EPOCHS,
+                batch_frac=BATCH_FRAC,
+                learning_rate=LR,
+                CVAE_output_activation="linear",
+            )
+
+    def test_unknown_activation_raises(self, sample_data):
+        groups = pd.Series([0] * 10 + [1] * 10)
+        with pytest.raises(ValueError, match="CVAE_output_activation must be"):
+            generate(
+                data=sample_data,
+                groups=groups,
+                model="CVAE1-10",
+                new_size=10,
+                epoch=FAST_EPOCHS,
+                CVAE_output_activation="tanh",
+            )
+
+    def test_rebuild_defaults_to_relu_for_old_arch_params(self):
+        from syng_bts.helper_models import CVAE
+        from syng_bts.model_factory import rebuild_model
+
+        state = CVAE(5, 2).state_dict()
+        arch = {
+            "family": "ae",
+            "modelname": "CVAE",
+            "num_features": 5,
+            "latent_size": 32,
+            "num_classes": 2,
+            "wide_network": False,
+        }
+        model = rebuild_model(arch, state)
+        assert isinstance(model.decoder[-1], torch.nn.ReLU)
+
+    def test_save_load_keeps_linear_output(self, sample_data, temp_dir):
+        groups = pd.Series([0] * 10 + [1] * 10)
+        result = generate(
+            data=self._signed_data(sample_data),
+            groups=groups,
+            model="CVAE1-1",
+            new_size=10,
+            apply_log=False,
+            epoch=FAST_EPOCHS,
+            batch_frac=BATCH_FRAC,
+            learning_rate=LR,
+            CVAE_output_activation="linear",
+        )
+        result.save(temp_dir)
+        loaded = SyngResult.load(temp_dir)
+        model = loaded._resolve_model()
+        assert isinstance(model.decoder[-1], torch.nn.Linear)
+        more = loaded.generate_new_samples(200)
+        assert (more.generated_data.to_numpy() < 0).any()

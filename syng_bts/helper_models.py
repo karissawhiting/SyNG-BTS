@@ -96,13 +96,25 @@ class VAE(nn.Module):
 
 
 # %%
+CVAE_OUTPUT_ACTIVATIONS = ("relu", "linear")
+
+
 class CVAE(nn.Module):
-    def __init__(self, num_features, num_classes, wide_network=False):
+    def __init__(
+        self, num_features, num_classes, wide_network=False, output_activation="relu"
+    ):
         super().__init__()
+
+        if output_activation not in CVAE_OUTPUT_ACTIVATIONS:
+            raise ValueError(
+                f"output_activation must be one of {CVAE_OUTPUT_ACTIVATIONS}, "
+                f"got {output_activation!r}"
+            )
 
         self.num_features = num_features
         self.num_classes = num_classes
         self.wide_network = wide_network
+        self.output_activation = output_activation
 
         # encoder input: features + label(dim = 1)
         # wide_network=True: suitable for high-dimensional data like RNA,
@@ -145,7 +157,11 @@ class CVAE(nn.Module):
             )
             in_dim = h
         dec_layers.append(nn.Linear(in_dim, num_features))
-        dec_layers.append(nn.ReLU(True))
+        # "relu" keeps outputs non-negative (count-like data); "linear" lets
+        # the decoder emit negative values, e.g. after z-score scaling.
+        # ReLU has no parameters, so both choices share the same state_dict keys.
+        if output_activation == "relu":
+            dec_layers.append(nn.ReLU(True))
         self.decoder = nn.Sequential(*dec_layers)
 
     def reparameterize(self, z_mu, z_log_var, deterministic=False):

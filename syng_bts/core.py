@@ -18,6 +18,7 @@ import pandas as pd
 import torch
 
 from .data_utils import _derive_dataname, _validate_feature_data, resolve_data
+from .helper_models import CVAE_OUTPUT_ACTIVATIONS
 from .helper_train import VerbosityLevel, _resolve_verbose
 from .helper_training import (
     TrainedModel,
@@ -291,6 +292,49 @@ def _build_loss_df(log_dict: dict, modelname: str) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 
+def _check_output_activation(
+    modelname: str,
+    output_activation: str,
+    rawdata: torch.Tensor,
+) -> None:
+    """Validate ``CVAE_output_activation`` and warn about ReLU truncation.
+
+    Only the CVAE decoder can end in a linear layer.  AE, VAE and the GAN
+    generators always end in ReLU, so negative training values cannot be
+    reproduced by them.
+    """
+    if output_activation not in CVAE_OUTPUT_ACTIVATIONS:
+        raise ValueError(
+            f"CVAE_output_activation must be one of {CVAE_OUTPUT_ACTIVATIONS}, "
+            f"got {output_activation!r}"
+        )
+    if output_activation != "relu" and modelname != "CVAE":
+        raise ValueError(
+            f"CVAE_output_activation={output_activation!r} is only implemented "
+            f"for CVAE; the {modelname!r} output layer is fixed."
+        )
+
+    relu_output = (
+        modelname in ("AE", "VAE")
+        or "GAN" in modelname
+        or (modelname == "CVAE" and output_activation == "relu")
+    )
+    if relu_output and bool((rawdata < 0).any()):
+        import warnings
+
+        hint = (
+            " Pass CVAE_output_activation='linear' to allow negative outputs."
+            if modelname == "CVAE"
+            else ""
+        )
+        warnings.warn(
+            f"The training data contain negative values, but the {modelname} "
+            "output layer is ReLU, so generated values cannot be negative." + hint,
+            UserWarning,
+            stacklevel=4,
+        )
+
+
 def orchestrate_training(
     *,
     rawdata: torch.Tensor,
@@ -315,6 +359,7 @@ def orchestrate_training(
     step_size: int = 10,
     gamma: float = 0.5,
     CVAE_wide_network: bool = False,
+    CVAE_output_activation: str = "relu",
     verbose: int = 1,
 ) -> tuple[TrainedModel, TrainingContext]:
     """Centralized training orchestrator.
@@ -376,6 +421,9 @@ def orchestrate_training(
     CVAE_wide_network : bool
         Use wider encoder/decoder for CVAE (512→256→128→64
         instead of 256→128→64).  Ignored for non-CVAE models.
+    CVAE_output_activation : str
+        Final CVAE decoder layer: ``"relu"`` (default) or ``"linear"``.
+        Any value other than ``"relu"`` raises for non-CVAE models.
     verbose : int
         Verbosity level.
 
@@ -385,6 +433,9 @@ def orchestrate_training(
         The trained model and a sidecar context with runtime info
         needed for inference and metadata assembly.
     """
+    # --- 0. Validate the output layer against the data -------------------
+    _check_output_activation(modelname, CVAE_output_activation, rawdata)
+
     # --- 1. Resolve early-stopping config --------------------------------
     num_epochs, early_stop, early_stop_num = _resolve_early_stopping_config(
         epoch=epoch,
@@ -463,6 +514,7 @@ def orchestrate_training(
             step_size=step_size,
             gamma=gamma,
             wide_network=CVAE_wide_network,
+            output_activation=CVAE_output_activation,
             verbose=verbose,
         )
     elif modelname in ("maf", "realnvp", "glow", "maf-split", "maf-split-glow"):
@@ -1031,6 +1083,7 @@ def generate(
     cap: bool = False,
     random_seed: int = 123,
     CVAE_wide_network: bool = False,
+    CVAE_output_activation: str = "relu",
     output_dir: str | Path | None = None,
     verbose: int | str = "minimal",
 ) -> SyngResult:
@@ -1111,6 +1164,12 @@ def generate(
         Use wider encoder/decoder for CVAE (512→256→128→64 instead of
         256→128→64).  Suitable for high-dimensional data like RNA.
         Ignored for non-CVAE models (default: ``False``).
+    CVAE_output_activation : str
+        Final CVAE decoder layer: ``"relu"`` (default) keeps generated
+        values non-negative; ``"linear"`` allows negative values, which is
+        needed when the model-space data can be negative (e.g. after
+        z-score scaling).  Only implemented for CVAE: any other value
+        raises for non-CVAE models.
     output_dir : str, Path, or None
         If set, automatically save results to this directory.
     verbose : int or str
@@ -1163,6 +1222,7 @@ def generate(
         step_size=step_size,
         gamma=gamma,
         CVAE_wide_network=CVAE_wide_network,
+        CVAE_output_activation=CVAE_output_activation,
         verbose=verbose_level,
     )
 
@@ -1226,6 +1286,7 @@ def pilot_study(
     Gaussian_head_num: int = 9,
     random_seed: int = 123,
     CVAE_wide_network: bool = False,
+    CVAE_output_activation: str = "relu",
     output_dir: str | Path | None = None,
     verbose: int | str = "minimal",
 ) -> PilotResult:
@@ -1277,6 +1338,8 @@ def pilot_study(
         Base random seed for reproducibility.
     CVAE_wide_network : bool
         Use wider encoder/decoder for CVAE — see :func:`generate`.
+    CVAE_output_activation : str
+        Final CVAE decoder layer — see :func:`generate`.
     output_dir : str, Path, or None
         If set, automatically save results to this directory.
     verbose : int or str
@@ -1350,6 +1413,7 @@ def pilot_study(
                 AE_head_num=AE_head_num,
                 Gaussian_head_num=Gaussian_head_num,
                 CVAE_wide_network=CVAE_wide_network,
+                CVAE_output_activation=CVAE_output_activation,
                 verbose=verbose_level,
             )
             last_ctx = ctx
@@ -1449,6 +1513,7 @@ def transfer(
     Gaussian_head_num: int = 9,
     random_seed: int = 123,
     CVAE_wide_network: bool = False,
+    CVAE_output_activation: str = "relu",
     output_dir: str | Path | None = None,
     verbose: int | str = "minimal",
 ) -> SyngResult:
@@ -1511,6 +1576,8 @@ def transfer(
         Random seed.
     CVAE_wide_network : bool
         Use wider encoder/decoder for CVAE — see :func:`generate`.
+    CVAE_output_activation : str
+        Final CVAE decoder layer — see :func:`generate`.
     output_dir : str, Path, or None
         If set, save results here.
     verbose : int or str
@@ -1558,6 +1625,7 @@ def transfer(
         AE_head_num=AE_head_num,
         Gaussian_head_num=Gaussian_head_num,
         CVAE_wide_network=CVAE_wide_network,
+        CVAE_output_activation=CVAE_output_activation,
         verbose=verbose_level,
     )
     source_model_state = source_trained.model_state
@@ -1585,6 +1653,7 @@ def transfer(
         AE_head_num=AE_head_num,
         Gaussian_head_num=Gaussian_head_num,
         CVAE_wide_network=CVAE_wide_network,
+        CVAE_output_activation=CVAE_output_activation,
         model_state=source_model_state,
         verbose=verbose_level,
     )

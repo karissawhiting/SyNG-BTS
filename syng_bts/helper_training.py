@@ -69,6 +69,7 @@ def _build_arch_params_ae(
     num_features: int,
     num_classes: int | None = None,
     wide_network: bool = False,
+    output_activation: str = "relu",
 ) -> dict[str, Any]:
     """Build ``arch_params`` for AE / VAE / CVAE.
 
@@ -82,6 +83,9 @@ def _build_arch_params_ae(
         Number of classes (required for CVAE, ignored otherwise).
     wide_network : bool
         Use wider encoder/decoder for CVAE (ignored for AE/VAE).
+    output_activation : str
+        Final decoder layer for CVAE, ``"relu"`` or ``"linear"``
+        (ignored for AE/VAE).
 
     Returns
     -------
@@ -99,6 +103,7 @@ def _build_arch_params_ae(
             raise ValueError("num_classes is required for CVAE arch_params")
         params["num_classes"] = num_classes
         params["wide_network"] = wide_network
+        params["output_activation"] = output_activation
     return params
 
 
@@ -337,6 +342,7 @@ def training_AEs(
     step_size=10,
     gamma=0.5,
     wide_network=False,
+    output_activation="relu",
     verbose=VerbosityLevel.MINIMAL,
 ) -> TrainedModel:
     """Train an AE, VAE, or CVAE and return training artifacts only.
@@ -357,7 +363,12 @@ def training_AEs(
     data = TensorDataset(rawdata, rawlabels)
 
     if modelname == "CVAE":
-        model = CVAE(num_features, num_classes, wide_network=wide_network)
+        model = CVAE(
+            num_features,
+            num_classes,
+            wide_network=wide_network,
+            output_activation=output_activation,
+        )
     elif modelname == "VAE":
         model = VAE(num_features)
     elif modelname == "AE":
@@ -451,6 +462,7 @@ def training_AEs(
         num_features=num_features,
         num_classes=num_classes if modelname == "CVAE" else None,
         wide_network=wide_network if modelname == "CVAE" else False,
+        output_activation=output_activation if modelname == "CVAE" else "relu",
     )
 
     return TrainedModel(

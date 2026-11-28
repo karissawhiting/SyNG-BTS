@@ -1688,3 +1688,58 @@ class TestCVAEWideNetwork:
         )
         assert isinstance(result, SyngResult)
         assert "wide_network" not in result.metadata["arch_params"]
+
+
+# =========================================================================
+# pilot_study new_size / val_ratio
+# =========================================================================
+class TestPilotStudyNewSize:
+    """pilot_study can fix the number of generated samples per draw."""
+
+    @staticmethod
+    def _pilot(sample_data, **kwargs):
+        return pilot_study(
+            data=sample_data,
+            groups=pd.Series([0] * 10 + [1] * 10),
+            pilot_size=[3],
+            n_draws=2,
+            model="CVAE1-10",
+            epoch=FAST_EPOCHS,
+            batch_frac=BATCH_FRAC,
+            learning_rate=LR,
+            **kwargs,
+        )
+
+    def test_default_keeps_n_draws_times_pilot_size(self, sample_data):
+        pilot = self._pilot(sample_data)
+        for run in pilot.runs.values():
+            assert run.generated_data.shape[0] == 2 * 3
+
+    def test_int_new_size_is_split_evenly(self, sample_data):
+        pilot = self._pilot(sample_data, new_size=40)
+        for run in pilot.runs.values():
+            assert run.generated_data.shape[0] == 40
+            assert run.generated_groups.value_counts().to_dict() == {0: 20, 1: 20}
+
+    def test_list_new_size(self, sample_data):
+        pilot = self._pilot(sample_data, new_size=[7, 5])
+        for run in pilot.runs.values():
+            assert run.generated_groups.value_counts().to_dict() == {0: 7, 1: 5}
+
+    def test_bad_new_size_list_length(self, sample_data):
+        with pytest.raises(ValueError, match="must match the number of groups"):
+            self._pilot(sample_data, new_size=[1, 2, 3])
+
+    def test_val_ratio_is_forwarded(self, sample_data, monkeypatch):
+        import syng_bts.core as exp
+
+        seen = []
+        original = exp.orchestrate_training
+
+        def tracking(**kwargs):
+            seen.append(kwargs["val_ratio"])
+            return original(**kwargs)
+
+        monkeypatch.setattr(exp, "orchestrate_training", tracking)
+        self._pilot(sample_data, val_ratio=0.25)
+        assert seen == [0.25, 0.25]

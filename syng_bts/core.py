@@ -1215,11 +1215,13 @@ def pilot_study(
     name: str | None = None,
     groups: pd.Series | np.ndarray | None = None,
     n_draws: int = 5,
+    new_size: int | list[int] | None = None,
     model: str = "VAE1-10",
     apply_log: bool = True,
     batch_frac: float = 0.1,
     learning_rate: float = 0.0005,
     epoch: int | None = None,
+    val_ratio: float = 0.2,
     early_stop_patience: int | None = None,
     off_aug: str | None = None,
     AE_head_num: int = 2,
@@ -1233,8 +1235,8 @@ def pilot_study(
 
     For each pilot size, *n_draws* random sub-samples are drawn from
     the original data.  A model is trained on each sub-sample and
-    synthetic data equal to *n_draws* times the sub-sample size is
-    generated.
+    *new_size* synthetic samples are generated (by default *n_draws*
+    times the pilot size).
 
     This replaces the legacy ``PilotExperiment`` function.
 
@@ -1252,6 +1254,12 @@ def pilot_study(
     n_draws : int
         Number of replicated random draws per pilot size (default: 5).
         Must be a positive integer.
+    new_size : int, list[int], or None
+        Samples generated per draw.  ``None`` (default) keeps the
+        historical ``n_draws * pilot_size``.  An ``int`` is split between
+        the groups in the pilot's group ratio (balanced, because each
+        group contributes *pilot_size* rows); a list gives explicit counts
+        ``[n_group_0, n_group_1]`` as in :func:`generate`.
     model : str
         Model specification (e.g. ``"VAE1-10"``).
     apply_log : bool
@@ -1263,6 +1271,9 @@ def pilot_study(
     epoch : int or None
         Fixed epoch count or ``None`` for early stopping.  See
         :func:`generate` for the full interaction table.
+    val_ratio : float
+        Validation split ratio within each pilot draw (AE family only,
+        default ``0.2``).
     early_stop_patience : int or None
         Stop if loss does not improve for this many epochs.  When ``None``
         and ``epoch`` is also ``None``, defaults to ``30``.  See
@@ -1330,7 +1341,7 @@ def pilot_study(
             effective_new_size = _compute_new_size(
                 rawlabels,
                 int(rawdata.shape[0]),
-                n_draws * n_pilot,
+                n_draws * n_pilot if new_size is None else new_size,
             )
 
             # Train (orchestrate: early-stop, blur-label, aug, dispatch)
@@ -1346,6 +1357,7 @@ def pilot_study(
                 epoch=epoch,
                 early_stop_patience=early_stop_patience,
                 learning_rate=learning_rate,
+                val_ratio=val_ratio,
                 off_aug=off_aug,
                 AE_head_num=AE_head_num,
                 Gaussian_head_num=Gaussian_head_num,

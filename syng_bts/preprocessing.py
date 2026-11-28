@@ -529,7 +529,12 @@ class FeaturePreprocessor:
         prep = cls(config)
         params = params[PARAM_COLUMNS].copy()
         params["feature"] = params["feature"].astype(str)
-        params["nonnegative"] = params["nonnegative"].astype(bool)
+        nonneg = params["nonnegative"]
+        if nonneg.dtype == object:  # e.g. "True"/"False" strings
+            nonneg = nonneg.map(
+                lambda v: v if isinstance(v, bool) else str(v).strip() == "True"
+            )
+        params["nonnegative"] = nonneg.astype(bool)
         prep.params = params.reset_index(drop=True)
         return prep
 

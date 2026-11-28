@@ -415,7 +415,10 @@ class SyngResult:
         dict[str, Path]
             Mapping of output type (``"generated"``, ``"loss"``,
             ``"reconstructed"``, ``"model"``, ``"metadata"``) to the
-            written file path.
+            written file path.  Runs with ``preprocessing`` also write
+            ``"generated_transformed"``, ``"original_transformed"``,
+            ``"clip_summary"`` and ``"preprocess_params"`` (one row per
+            feature, read back by :meth:`load`).
         """
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -474,6 +477,24 @@ class SyngResult:
             model_path = out / f"{stem}_model.pt"
             torch.save(self.model_state, model_path)
             paths["model"] = model_path
+
+        # Preprocessing outputs (model space, clip counts, fitted parameters)
+        if self.generated_data_transformed is not None:
+            gt_path = out / f"{stem}_generated_transformed.csv"
+            self.generated_data_transformed.to_csv(gt_path, index=False)
+            paths["generated_transformed"] = gt_path
+        if self.original_data_transformed is not None:
+            ot_path = out / f"{stem}_original_transformed.csv"
+            self.original_data_transformed.to_csv(ot_path, index=True)
+            paths["original_transformed"] = ot_path
+        if self.clip_summary is not None:
+            cs_path = out / f"{stem}_clip_summary.csv"
+            self.clip_summary.to_csv(cs_path, index=False)
+            paths["clip_summary"] = cs_path
+        if self.preprocessor is not None:
+            pp_path = out / f"{stem}_preprocess_params.csv"
+            self.preprocessor.params.to_csv(pp_path, index=False)
+            paths["preprocess_params"] = pp_path
 
         # Metadata as human-readable JSON
         if self.metadata:
@@ -826,6 +847,23 @@ class SyngResult:
         else:
             metadata = {}
 
+        # --- Preprocessing sidecar files ---
+        def _read_optional(suffix: str, **kwargs: Any) -> pd.DataFrame | None:
+            path = d / f"{stem}_{suffix}.csv"
+            return pd.read_csv(path, **kwargs) if path.exists() else None
+
+        generated_data_transformed = _read_optional("generated_transformed")
+        original_data_transformed = _read_optional("original_transformed", index_col=0)
+        clip_summary = _read_optional("clip_summary")
+
+        preprocessor: FeaturePreprocessor | None = None
+        params_path = d / f"{stem}_preprocess_params.csv"
+        if metadata.get("preprocessing") is not None and params_path.exists():
+            preprocessor = FeaturePreprocessor.from_params(
+                metadata["preprocessing"],
+                FeaturePreprocessor.read_params_csv(params_path),
+            )
+
         return cls(
             generated_data=generated_data,
             loss=loss,
@@ -836,6 +874,10 @@ class SyngResult:
             original_groups=original_groups,
             generated_groups=generated_groups,
             reconstructed_groups=reconstructed_groups,
+            generated_data_transformed=generated_data_transformed,
+            original_data_transformed=original_data_transformed,
+            clip_summary=clip_summary,
+            preprocessor=preprocessor,
         )
 
 
@@ -914,6 +956,16 @@ class PilotResult:
         if self.original_data is not None:
             orig_path = out / f"{prefix}_original.csv"
             self.original_data.to_csv(orig_path, index=True)
+
+        # Full data in model space and the shared preprocessing parameters
+        if self.original_data_transformed is not None:
+            self.original_data_transformed.to_csv(
+                out / f"{prefix}_original_transformed.csv", index=True
+            )
+        if self.preprocessor is not None:
+            self.preprocessor.params.to_csv(
+                out / f"{prefix}_preprocess_params.csv", index=False
+            )
 
         # Save top-level metadata
         if self.metadata:

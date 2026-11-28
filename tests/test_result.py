@@ -1396,3 +1396,107 @@ class TestGroupAttributes:
         orig_vals = sample_result_with_groups.original_groups.tolist()
         loaded_vals = loaded.original_groups.tolist()
         assert orig_vals == loaded_vals
+
+
+# =========================================================================
+# Preprocessing outputs: save / load round trip
+# =========================================================================
+class TestPreprocessingPersistence:
+    """Model-space outputs and fitted parameters survive save/load."""
+
+    @staticmethod
+    def _run(sample_data, *, pilot=False):
+        from syng_bts import generate, pilot_study
+
+        data = sample_data.copy()
+        data[data.columns[25:]] -= 5.0
+        nonneg = list(data.columns[:25])
+        common = {
+            "data": data,
+            "groups": pd.Series([0] * 10 + [1] * 10),
+            "model": "CVAE1-1",
+            "preprocessing": {
+                "yeo_johnson": "all",
+                "zscore": True,
+                "nonnegative": nonneg,
+            },
+            "CVAE_output_activation": "linear",
+            "epoch": 2,
+            "batch_frac": 0.5,
+            "learning_rate": 0.001,
+            "verbose": "silent",
+        }
+        if pilot:
+            return pilot_study(pilot_size=[4], n_draws=2, **common), nonneg
+        return generate(new_size=[15, 15], **common), nonneg
+
+    def test_save_writes_preprocessing_files(self, sample_data, temp_dir):
+        result, _ = self._run(sample_data)
+        paths = result.save(temp_dir)
+        for key in (
+            "generated_transformed",
+            "original_transformed",
+            "clip_summary",
+            "preprocess_params",
+        ):
+            assert paths[key].exists(), key
+
+    def test_round_trip(self, sample_data, temp_dir):
+        result, _ = self._run(sample_data)
+        result.save(temp_dir)
+        loaded = SyngResult.load(temp_dir)
+
+        pd.testing.assert_frame_equal(
+            loaded.preprocessor.params, result.preprocessor.params
+        )
+        assert loaded.preprocessor.config == result.preprocessor.config
+        pd.testing.assert_frame_equal(
+            loaded.generated_data_transformed, result.generated_data_transformed
+        )
+        pd.testing.assert_frame_equal(
+            loaded.original_data_transformed,
+            result.original_data_transformed,
+            check_dtype=False,
+        )
+        pd.testing.assert_frame_equal(loaded.clip_summary, result.clip_summary)
+
+    def test_generate_new_samples_after_load(self, sample_data, temp_dir):
+        result, nonneg = self._run(sample_data)
+        result.save(temp_dir)
+        loaded = SyngResult.load(temp_dir)
+        new = loaded.generate_new_samples(40)
+        assert new.generated_data_transformed.shape == (40, sample_data.shape[1])
+        assert (new.generated_data[nonneg] >= 0).all().all()
+        raw, _ = loaded.preprocessor.inverse_transform(new.generated_data_transformed)
+        pd.testing.assert_frame_equal(raw, new.generated_data)
+
+    def test_missing_params_blocks_new_samples(self, sample_data, temp_dir):
+        result, _ = self._run(sample_data)
+        paths = result.save(temp_dir)
+        paths["preprocess_params"].unlink()
+        loaded = SyngResult.load(temp_dir)
+        assert loaded.preprocessor is None
+        with pytest.raises(ValueError, match="no fitted preprocessor"):
+            loaded.generate_new_samples(5)
+
+    def test_legacy_save_has_no_preprocessing_files(self, sample_data, temp_dir):
+        from syng_bts import generate
+
+        result = generate(
+            data=sample_data, model="VAE1-10", new_size=5, epoch=1, verbose="silent"
+        )
+        paths = result.save(temp_dir)
+        assert "preprocess_params" not in paths
+        assert "generated_transformed" not in paths
+        assert SyngResult.load(temp_dir).preprocessor is None
+
+    def test_pilot_save_and_load_run(self, sample_data, temp_dir):
+        pilot, _ = self._run(sample_data, pilot=True)
+        pilot.save(temp_dir, prefix="d")
+        assert (temp_dir / "d_original_transformed.csv").exists()
+        assert (temp_dir / "d_preprocess_params.csv").exists()
+        run = SyngResult.load(temp_dir, prefix="d_pilot4_draw1_CVAE1-1")
+        pd.testing.assert_frame_equal(
+            run.preprocessor.params, pilot.preprocessor.params
+        )
+        assert (temp_dir / "d_pilot4_draw2_CVAE1-1_generated_transformed.csv").exists()

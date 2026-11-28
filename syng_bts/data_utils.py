@@ -6,6 +6,7 @@ input forms (DataFrame, path, bundled name), and validating feature matrices.
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 # Try importlib.resources (Python 3.9+) with fallback to importlib_resources
@@ -186,6 +187,9 @@ def _validate_feature_data(df: pd.DataFrame) -> None:
     1. All columns are numeric.
     2. No metadata-like columns (``groups``, ``samples``) are present.
     3. The index contains unique values (used as sample identifiers).
+    4. All values are finite (no NaN or infinity).  Missing values must be
+       imputed or the affected rows/columns removed before training;
+       otherwise the training loss becomes NaN.
 
     Parameters
     ----------
@@ -223,6 +227,18 @@ def _validate_feature_data(df: pd.DataFrame) -> None:
         raise ValueError(
             f"DataFrame index contains {n_dup} duplicate value(s). "
             "Each row must have a unique identifier (sample ID) as its index."
+        )
+
+    # 4. Values must be finite
+    values = df.to_numpy(dtype=float)
+    nonfinite = ~np.isfinite(values)
+    if nonfinite.any():
+        bad = df.columns[nonfinite.any(axis=0)].tolist()
+        shown = bad[:10] + (["..."] if len(bad) > 10 else [])
+        raise ValueError(
+            f"DataFrame contains {int(nonfinite.sum())} missing or infinite "
+            f"value(s) in {len(bad)} column(s): {shown!r}. Impute or remove "
+            "them before passing the data to experiment functions."
         )
 
 

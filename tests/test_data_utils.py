@@ -4,6 +4,7 @@ Tests for data loading and path utility functions.
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -422,3 +423,32 @@ class TestValidateFeatureData:
         bad.index = [0] * len(bad)
         with pytest.raises(ValueError, match="duplicate"):
             _validate_feature_data(bad)
+
+    @pytest.mark.parametrize("bad_value", [np.nan, np.inf, -np.inf])
+    def test_rejects_nonfinite_values(self, sample_data, bad_value):
+        """Missing or infinite values are rejected with the column name."""
+        from syng_bts.data_utils import _validate_feature_data
+
+        bad = sample_data.copy()
+        bad.iloc[3, 7] = bad_value
+        with pytest.raises(ValueError, match=r"missing or infinite.*gene_7"):
+            _validate_feature_data(bad)
+
+    def test_generate_rejects_nan(self, sample_data):
+        """generate() fails before training when the data contain NaN."""
+        from syng_bts import generate
+
+        bad = sample_data.copy()
+        bad.iloc[0, 0] = np.nan
+        with pytest.raises(ValueError, match="missing or infinite"):
+            generate(data=bad, model="VAE1-10", new_size=5, epoch=1)
+
+    @pytest.mark.parametrize(
+        "name", ["SKCMPositive_4", "BRCASubtypeSel_train", "BRCA"]
+    )
+    def test_bundled_datasets_are_finite(self, name):
+        """Bundled datasets still pass the stricter validator."""
+        from syng_bts.data_utils import _validate_feature_data, resolve_data
+
+        df, _ = resolve_data(name)
+        _validate_feature_data(df)

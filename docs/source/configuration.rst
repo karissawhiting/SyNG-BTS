@@ -10,7 +10,12 @@ This page documents all configuration parameters available in SyNG-BTS.
 Available Models
 ----------------
 
-SyNG-BTS supports several deep generative models for data augmentation:
+SyNG-BTS supports several deep generative models for data augmentation.
+Model codes of weighted models have the form
+``<NAME><reconstruction_weight>-<kl_weight>``; both weights may be integers
+or decimals (``"CVAE1-0.5"`` means reconstruction weight 1 and KL weight
+0.5).  A code with digits that does not follow this form raises
+``ValueError``.
 
 .. list-table:: Supported Models
    :header-rows: 1

@@ -124,6 +124,43 @@ class TestParseModelSpec:
     def test_parse_model_spec(self, spec, expected):
         assert _parse_model_spec(spec) == expected
 
+    @pytest.mark.parametrize(
+        "spec, expected",
+        [
+            ("CVAE1-0.5", ("CVAE", 1, 0.5)),
+            ("CVAE0.5-1", ("CVAE", 0.5, 1)),
+            ("CVAE10-1", ("CVAE", 10, 1)),
+            ("VAE1.5-2.25", ("VAE", 1.5, 2.25)),
+            ("VAE.5-1.", ("VAE", 0.5, 1.0)),
+            ("VAE1+10", ("VAE", 1, 10)),
+            ("maf-split", ("maf-split", 1, 1)),
+            ("maf-split-glow", ("maf-split-glow", 1, 1)),
+            ("CVAE", ("CVAE", 1, 1)),
+        ],
+    )
+    def test_parse_model_spec_decimal_and_bare(self, spec, expected):
+        assert _parse_model_spec(spec) == expected
+
+    def test_integer_weights_stay_int(self):
+        _, recon, kl = _parse_model_spec("VAE1-10")
+        assert type(recon) is int and type(kl) is int
+
+    def test_decimal_weights_are_float(self):
+        _, recon, kl = _parse_model_spec("CVAE1-0.5")
+        assert type(recon) is int and type(kl) is float
+
+    @pytest.mark.parametrize(
+        "spec", ["CVAE1-0.5x", "CVAE1e-1-1", "CVAE1-", "CVAE1", "myCVAE1-10"]
+    )
+    def test_malformed_spec_raises(self, spec):
+        with pytest.raises(ValueError, match="Cannot parse model specification"):
+            _parse_model_spec(spec)
+
+    def test_public_alias(self):
+        from syng_bts import parse_model_spec
+
+        assert parse_model_spec("CVAE1-0.5") == ("CVAE", 1, 0.5)
+
 
 # =========================================================================
 # _build_loss_df

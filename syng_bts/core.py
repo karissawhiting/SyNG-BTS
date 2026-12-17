@@ -218,24 +218,67 @@ def _prepare_data(
     )
 
 
-def _parse_model_spec(model: str) -> tuple[str, int, int]:
+# A loss weight is an integer or a decimal: 1, 10, 0.5, 1.5, .5, 1.
+_WEIGHT_PATTERN = r"\d+(?:\.\d*)?|\.\d+"
+_MODEL_SPEC_RE = re.compile(
+    rf"^(?P<name>[A-Z]+)(?P<recon>{_WEIGHT_PATTERN})[-+](?P<kl>{_WEIGHT_PATTERN})$"
+)
+
+
+def _parse_weight(token: str) -> int | float:
+    """Return an ``int`` for integer tokens and a ``float`` otherwise."""
+    return int(token) if token.isdigit() else float(token)
+
+
+def parse_model_spec(model: str) -> tuple[str, int | float, int | float]:
     """Parse a model string like ``'VAE1-10'`` into components.
 
     The model string format is ``<NAME><recon_weight>-<kl_weight>``
     where ``recon_weight`` and ``kl_weight`` specify the ratio of
     reconstruction loss to KL divergence (e.g. ``'VAE1-10'`` means
-    ``recon_weight=1, kl_weight=10``, i.e. a 1:10 ratio).
+    ``recon_weight=1, kl_weight=10``, i.e. a 1:10 ratio).  ``+`` is
+    accepted as the separator as well; it is not a sign.
+
+    Each weight is an integer or a decimal (``1``, ``10``, ``0.5``,
+    ``.5``, ``1.``).  Integer weights are returned as ``int`` and
+    decimal weights as ``float``, so ``'CVAE1-0.5'`` gives
+    ``("CVAE", 1, 0.5)``.
+
+    A name without digits (``'GAN'``, ``'maf'``, ``'maf-split'``) is
+    returned unchanged with both weights equal to ``1``.
+
+    Raises
+    ------
+    ValueError
+        If the name contains digits but is not exactly
+        ``<NAME><recon_weight><-|+><kl_weight>``, e.g. ``'CVAE1-0.5x'``
+        or ``'CVAE1e-1-1'``.
 
     Returns
     -------
-    tuple[str, int, int]
+    tuple[str, int | float, int | float]
         ``(modelname, reconstruction_term_weight, kl_weight)``
         — e.g. ``("VAE", 1, 10)``.
     """
-    parts = re.split(r"([A-Z]+)(\d)([-+])(\d+)", model)
-    if len(parts) > 1:
-        return parts[1], int(parts[2]), int(parts[4])
+    match = _MODEL_SPEC_RE.fullmatch(model)
+    if match is not None:
+        return (
+            match.group("name"),
+            _parse_weight(match.group("recon")),
+            _parse_weight(match.group("kl")),
+        )
+    if any(ch.isdigit() for ch in model):
+        raise ValueError(
+            f"Cannot parse model specification {model!r}. Use "
+            "'<NAME><recon_weight>-<kl_weight>' with integer or decimal "
+            "weights (e.g. 'VAE1-10', 'CVAE1-0.5'), or a bare model name "
+            "(e.g. 'GAN', 'maf')."
+        )
     return model, 1, 1
+
+
+# Kept for internal callers and existing tests.
+_parse_model_spec = parse_model_spec
 
 
 def _build_loss_df(log_dict: dict, modelname: str) -> pd.DataFrame:
@@ -297,8 +340,8 @@ def orchestrate_training(
     rawlabels: torch.Tensor,
     oriblurlabels: torch.Tensor,
     modelname: str,
-    kl_weight: int = 1,
-    reconstruction_term_weight: int = 1,
+    kl_weight: float = 1,
+    reconstruction_term_weight: float = 1,
     batch_frac: float = 0.1,
     random_seed: int = 123,
     epoch: int | None = None,
@@ -338,9 +381,9 @@ def orchestrate_training(
         Blurred-label tensor for two-group training.
     modelname : str
         Short model name (``"AE"``, ``"VAE"``, ``"GAN"``, etc.).
-    kl_weight : int
+    kl_weight : float
         KL divergence weight (VAE/CVAE only).
-    reconstruction_term_weight : int
+    reconstruction_term_weight : float
         Reconstruction loss weight (VAE/CVAE only).
     batch_frac : float
         Batch size as a fraction of sample count.
@@ -701,8 +744,8 @@ def _assemble_result(
     n_samples: int,
     num_epochs: int,
     random_seed: int,
-    kl_weight: int,
-    reconstruction_term_weight: int,
+    kl_weight: float,
+    reconstruction_term_weight: float,
     early_stop: bool,
     early_stop_num: int,
     apply_log: bool,
@@ -740,9 +783,9 @@ def _assemble_result(
         Maximum epoch count configured.
     random_seed : int
         Random seed used.
-    kl_weight : int
+    kl_weight : float
         KL weight used.
-    reconstruction_term_weight : int
+    reconstruction_term_weight : float
         Reconstruction loss weight used.
     early_stop : bool
         Whether early stopping was enabled.

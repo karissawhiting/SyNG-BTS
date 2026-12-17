@@ -51,6 +51,7 @@ __license__ = "AGPL-3.0"
 # Import data utilities
 from .core import (
     generate,
+    parse_model_spec,
     pilot_study,
     transfer,
 )
@@ -106,6 +107,7 @@ __all__ = [
     "generate",
     "pilot_study",
     "transfer",
+    "parse_model_spec",
     # Evaluation functions
     "heatmap_eval",
     "UMAP_eval",

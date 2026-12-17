@@ -30,6 +30,11 @@ transfer
 
 .. autofunction:: syng_bts.transfer
 
+parse_model_spec
+~~~~~~~~~~~~~~~~
+
+.. autofunction:: syng_bts.parse_model_spec
+
 Result Objects
 --------------
 

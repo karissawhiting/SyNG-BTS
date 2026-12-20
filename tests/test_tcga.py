@@ -281,3 +281,25 @@ def test_force_repairs_cache_and_preserves_groups(benchmark):
     pd.testing.assert_frame_equal(ds.real()[0], repaired.real()[0], check_exact=True)
     assert repaired.group_labels == ds.group_labels
     assert load_tcga_dataset("READ", modality="rnaseq").group_labels == []
+
+
+def test_default_synth_selects_lowest_decimal_kl_weight():
+    """Model codes may carry decimal KL weights; the default picks the lowest."""
+
+    def subset(value):
+        return tcga.Subset(pd.DataFrame({"m": [value]}), None, {})
+
+    models = ["CVAE1-5", "CVAE1-0.5", "CVAE1-50"]
+    ds = tcga.TCGADataset(
+        name="X",
+        modality="mirna",
+        cancer_type="X",
+        clinical_variable="",
+        raw=subset(0.0),
+        processed={},
+        synthetic={
+            ("DESeq", m, "none", None): subset(float(i)) for i, m in enumerate(models)
+        },
+    )
+    assert ds.synth()[0]["m"].tolist() == [1.0]
+    assert ds.synth(model="CVAE1_0.5")[0] is ds.synth()[0]

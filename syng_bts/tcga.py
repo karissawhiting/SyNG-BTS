@@ -233,7 +233,8 @@ class TCGADataset:
         ]
         if model is None and candidates:
             model = min(
-                (key[1] for key in candidates), key=lambda m: int(m.rsplit("-", 1)[1])
+                (key[1] for key in candidates),
+                key=lambda m: float(m.rsplit("-", 1)[1]),
             )
         if model is not None:
             candidates = [

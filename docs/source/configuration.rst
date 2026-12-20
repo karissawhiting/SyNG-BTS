@@ -188,6 +188,12 @@ Model Architecture Parameters
        instead of the standard 256 → 128 → 64.  The decoder is symmetric.
        Suitable for high-dimensional data such as RNA expression.
        Ignored for non-CVAE models.
+   * - ``CVAE_output_activation``
+     - str
+     - Final CVAE decoder layer: ``"relu"`` (default) or ``"linear"``.
+       Use ``"linear"`` when the model-space data can be negative (e.g.
+       after z-score scaling).  Only implemented for CVAE; other values
+       raise for non-CVAE models.
 
 ``generate()`` Parameters
 -------------------------
@@ -212,6 +218,7 @@ Model Architecture Parameters
        use_scheduler=False,         # LR scheduler
        cap=False,                   # Cap generated values
        random_seed=123,             # Random seed
+       CVAE_output_activation="relu",  # CVAE decoder output layer
        output_dir=None,             # Output directory
    )
 

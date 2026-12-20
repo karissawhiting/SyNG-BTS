@@ -123,6 +123,10 @@ Generation Parameters
      - int
      - Number of replicated random draws per pilot size (default: 5).
        Used in ``pilot_study()``.
+   * - ``new_size`` (``pilot_study``)
+     - int, list[int], or None
+     - Samples generated per pilot draw.  ``None`` (default) means
+       ``n_draws * pilot_size``; otherwise as for ``generate()``.
 
 Augmentation Parameters
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -145,8 +149,11 @@ Augmentation Parameters
      - int
      - Fold multiplier for Gaussian-head augmentation (default: 9).
 
-Advanced Parameters (``generate`` only)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Advanced Parameters
+~~~~~~~~~~~~~~~~~~~
+
+``val_ratio`` is accepted by ``generate()`` and ``pilot_study()``; the
+other parameters by ``generate()`` only.
 
 .. list-table::
    :header-rows: 1
@@ -227,6 +234,7 @@ Model Architecture Parameters
        pilot_size=[50, 100],        # Pilot sizes (required)
        name=None,                   # Output name (auto-derived)
        n_draws=5,                   # Draws per pilot size
+       new_size=None,               # Samples per draw (None = n_draws * pilot_size)
        model="VAE1-10",             # Model specification
        batch_frac=0.1,              # Batch fraction
        learning_rate=0.0005,        # Learning rate

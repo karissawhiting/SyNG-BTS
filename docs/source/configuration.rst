@@ -89,8 +89,15 @@ Training Parameters
      - Stop if loss does not improve for this many epochs. ``None``
        disables early stopping (requires *epoch* to be set).
    * - ``apply_log``
-     - bool
-     - Apply ``log2(x + 1)`` preprocessing to data (default: ``True``).
+     - bool or None
+     - Apply ``log2(x + 1)`` preprocessing to data.  ``None`` (default)
+       means ``True`` unless ``preprocessing`` is given; see
+       :doc:`preprocessing`.
+   * - ``preprocessing``
+     - dict or None
+     - Optional log2 / Yeo-Johnson / z-score transforms with a clipped
+       inverse, for non-count data (default: ``None``).  See
+       :doc:`preprocessing`.
    * - ``random_seed``
      - int
      - Random seed for reproducibility (default: 123).
@@ -207,7 +214,8 @@ Model Architecture Parameters
        name=None,                   # Output name (auto-derived)
        new_size=500,                # Samples to generate
        model="VAE1-10",             # Model specification
-       apply_log=True,              # Log-transform data
+       apply_log=None,              # Log-transform data (None = True without preprocessing)
+       preprocessing=None,          # Optional transforms, see the preprocessing page
        batch_frac=0.1,              # Batch fraction
        learning_rate=0.0005,        # Learning rate
        epoch=None,                  # Epochs (None=early stopping)
@@ -235,6 +243,7 @@ Model Architecture Parameters
        name=None,                   # Output name (auto-derived)
        n_draws=5,                   # Draws per pilot size
        model="VAE1-10",             # Model specification
+       preprocessing=None,          # Optional transforms, fitted on the full data
        batch_frac=0.1,              # Batch fraction
        learning_rate=0.0005,        # Learning rate
        epoch=None,                  # Epochs (None=early stopping)

@@ -15,6 +15,7 @@ tests/
 ├── test_evaluations.py    # Visualization functions (heatmap_eval, UMAP_eval, evaluation)
 ├── test_helpers.py        # Internal helper utilities and preprocessing
 ├── test_models.py         # Forward-pass tests for model architectures
+├── test_preprocessing.py  # Yeo-Johnson / z-score preprocessing and clipped inverse
 ├── test_training.py       # Training orchestrators (training_AEs, training_GANs, etc)
 └── test_result.py         # SyngResult and PilotResult classes
 ```
@@ -78,6 +79,7 @@ pytest tests/ --cov=syng_bts --cov-report=html
 - **Experiment Tests** (`test_core.py`): Main public API (`generate`, `pilot_study`, `transfer`) across input types and parameters; includes internal helper checks (`_parse_model_spec`, `_build_loss_df`, `_compute_new_size`) and slow integration tests.
 - **Evaluation Tests** (`test_evaluations.py`): Visualization functions (`heatmap_eval`, `UMAP_eval`, `evaluation`) - should return figures (no `plt.show()`) and handle parameters correctly.
 - **Helper Tests** (`test_helpers.py`): Internal utilities (preprocessing, seed management, label creation, augmentation) and pure functions (`generate_samples`, `reconstruct_samples`).
+- **Preprocessing Tests** (`test_preprocessing.py`): `PreprocessConfig` validation, Yeo-Johnson helpers against sklearn, forward/inverse round trips, non-negative clamping, both clip modes, and exact parameter serialization.
 - **Model Tests** (`test_models.py`): Forward-pass checks for architectures (AE, VAE, CVAE, GAN) to validate tensor shapes and encoding behavior.
 - **Result Tests** (`test_result.py`): `SyngResult` and `PilotResult` - construction, string representations, loss plotting, heatmap visualization, and CSV save.
 <!-- - **Training Tests** (`test_training.py`): Training orchestrators (`training_AEs`, `training_GANs`, `training_flows`, `training_iter`) — return-type validation, loss computation, and removal of legacy I/O parameters. -->

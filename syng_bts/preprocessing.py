@@ -307,16 +307,15 @@ class FeaturePreprocessor:
     config : PreprocessConfig or dict
         What to apply (see :class:`PreprocessConfig`).
 
-    Attributes
-    ----------
-    config : PreprocessConfig
-    params : pd.DataFrame or None
-        One row per feature (columns :data:`PARAM_COLUMNS`) once fitted.
-        ``yeo_johnson_lambda`` is NaN where Yeo-Johnson was not applied;
-        ``zscore_mean``/``zscore_std`` are 0/1 without z-scoring;
-        ``model_space_min`` is the model-space image of raw 0 for
-        non-negative features and NaN otherwise; ``raw_min``/``raw_max``
-        are the observed range of the input data.
+    Notes
+    -----
+    ``config`` holds the :class:`PreprocessConfig`.  After :meth:`fit`,
+    ``params`` is a DataFrame with one row per feature (columns
+    :data:`PARAM_COLUMNS`): ``yeo_johnson_lambda`` is NaN where
+    Yeo-Johnson was not applied; ``zscore_mean``/``zscore_std`` are 0/1
+    without z-scoring; ``model_space_min`` is the model-space image of raw
+    0 for non-negative features and NaN otherwise; ``raw_min``/``raw_max``
+    are the observed range of the input data.
     """
 
     def __init__(self, config: PreprocessConfig | Mapping[str, Any]):

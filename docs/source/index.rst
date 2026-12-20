@@ -106,6 +106,7 @@ Contents
    tcga
    datasets
    configuration
+   preprocessing
 
 .. toctree::
    :maxdepth: 2

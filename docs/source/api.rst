@@ -41,15 +41,33 @@ SyngResult
 
 .. autoclass:: syng_bts.SyngResult
    :members:
-   :exclude-members: __init__, generated_data, loss, reconstructed_data, original_data, model_state, metadata, original_groups, generated_groups, reconstructed_groups
+   :exclude-members: __init__, generated_data, loss, reconstructed_data, original_data, model_state, metadata, original_groups, generated_groups, reconstructed_groups, generated_data_transformed, original_data_transformed, clip_summary, preprocessor
 
 PilotResult
 ~~~~~~~~~~~
 
 .. autoclass:: syng_bts.PilotResult
    :members:
-   :exclude-members: __init__, runs, metadata, original_data
+   :exclude-members: __init__, runs, metadata, original_data, original_data_transformed, preprocessor
    :no-index:
+
+Preprocessing
+-------------
+
+Optional per-feature transforms for non-count data. See
+:doc:`preprocessing` for the narrative guide.
+
+PreprocessConfig
+~~~~~~~~~~~~~~~~
+
+.. autoclass:: syng_bts.preprocessing.PreprocessConfig
+   :members: from_value, to_dict
+
+FeaturePreprocessor
+~~~~~~~~~~~~~~~~~~~
+
+.. autoclass:: syng_bts.preprocessing.FeaturePreprocessor
+   :members: fit, fit_transform, transform, clamp_nonnegative, inverse_transform, from_params, read_params_csv
 
 Evaluation Functions
 --------------------
